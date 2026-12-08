@@ -1,0 +1,70 @@
+x-app: &app
+  build: .
+  restart: unless-stopped
+x-worker: &worker
+  <<: *app
+  command: ["python", "-m", "market.worker"]
+  depends_on:
+    broker:
+      condition: service_healthy
+x-api: &api
+  <<: *app
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+x-orders-env: &orders-env
+  SERVICE: orders
+  DB_PATH: /data/orders.db
+x-payments-env: &payments-env
+  SERVICE: payments
+  DB_PATH: /data/payments.db
+services:
+  gateway:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MARKET_PORT:-8080}:8080"
+    volumes:
+      - ./gateway/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      orders:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+  orders:
+    <<: *api
+    environment: *orders-env
+    volumes: [orders-data:/data]
+    command: ["uvicorn", "market.orders:app", "--host", "0.0.0.0"]
+  payments:
+    <<: *api
+    environment: *payments-env
+    volumes: [payments-data:/data]
+    command: ["uvicorn", "market.payments:app", "--host", "0.0.0.0"]
+  orders-worker:
+    <<: *worker
+    environment: *orders-env
+    volumes: [orders-data:/data]
+  payments-worker:
+    <<: *worker
+    environment: *payments-env
+    volumes: [payments-data:/data]
+  broker:
+    image: rabbitmq:4-alpine
+    hostname: broker
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: market
+      RABBITMQ_DEFAULT_PASS: market-demo
+    volumes: [broker-data:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+volumes:
+  orders-data:
+  payments-data:
+  broker-data:
